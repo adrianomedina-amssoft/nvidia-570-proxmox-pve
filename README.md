@@ -1,4 +1,4 @@
-# nvidia-570-proxmox-pve
+# drive-nvidia-gtx1080-570-proxmox9-pve
 
 > **Aviso / Disclaimer**
 >
@@ -17,7 +17,7 @@ Script to install **NVIDIA driver 570.133.07** on **Proxmox VE** with **kernel 6
 The official Debian/Proxmox NVIDIA packages (550.x) do not compile on kernel 6.17+ due to several breaking kernel API changes. This script patches the NVIDIA 570.133.07 sources and compiles them from scratch.
 
 **Tested on:**
-- Proxmox VE 8.x
+- Proxmox VE 9.x
 - Kernel `6.17.13-2-pve`
 - NVIDIA GeForce GTX 1080 (Pascal / GP104)
 
@@ -29,7 +29,7 @@ The official Debian/Proxmox NVIDIA packages (550.x) do not compile on kernel 6.1
 
 ```bash
 # Option 1: Clone and run
-git clone https://github.com/YOUR_USERNAME/nvidia-570-proxmox-pve.git
+git clone https://github.com/adrianomedina-amssoft/nvidia-570-proxmox-pve
 cd nvidia-570-proxmox-pve
 bash install-nvidia-proxmox.sh
 ```
@@ -100,7 +100,7 @@ Affects: `kernel/common/inc/nv-mm.h`
 
 | Requirement | Version |
 |---|---|
-| Proxmox VE | 8.x |
+| Proxmox VE | 9.x |
 | Kernel | 6.15+ (tested on 6.17.13-2-pve) |
 | NVIDIA GPU | Maxwell+ (GTX 900 series or newer) |
 | Disk space | ~1 GB (sources + build) |

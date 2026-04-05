@@ -1,5 +1,15 @@
 # nvidia-570-proxmox-pve
 
+> **Aviso / Disclaimer**
+>
+> Este projeto **não tem nenhum vínculo com a NVIDIA Corporation**.
+> Esta é uma compilação e adaptação independente do driver para a GTX 1080, criada internamente por nós para resolver um problema real de compatibilidade com o Proxmox VE 9 (kernel 6.17+).
+> Estamos compartilhando aqui para ajudar outros usuários com o mesmo problema e para que a comunidade possa contribuir com melhorias e suporte a versões futuras do Proxmox.
+>
+> NVIDIA, GeForce e GTX são marcas registradas da NVIDIA Corporation.
+
+---
+
 Script to install **NVIDIA driver 570.133.07** on **Proxmox VE** with **kernel 6.17+**, including all necessary compatibility patches.
 
 ## Why this exists

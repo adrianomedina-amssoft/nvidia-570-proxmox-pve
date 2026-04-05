@@ -8,15 +8,17 @@
 # Compatible with: any NVIDIA GPU supported by driver 570.x (Maxwell+)
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/$(gh api user -q .login)/nvidia-570-proxmox-pve/main/install-nvidia-proxmox.sh | bash
-#   OR clone and run: bash install-nvidia-proxmox.sh
+#   git clone https://github.com/YOUR_USERNAME/nvidia-570-proxmox-pve.git
+#   cd nvidia-570-proxmox-pve && bash install-nvidia-proxmox.sh
 
 set -euo pipefail
 
 DRIVER_VERSION="570.133.07"
+DRIVER_SHA256="2d43e64c581be5ef554de9888b1aa90037ef6d45f54284d3d9dcedc08dc4dc26"
 DRIVER_URL="https://us.download.nvidia.com/XFree86/Linux-x86_64/${DRIVER_VERSION}/NVIDIA-Linux-x86_64-${DRIVER_VERSION}.run"
 WORK_DIR="/tmp/nvidia-install-${DRIVER_VERSION}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOG_FILE="${WORK_DIR}/build.log"
 
 # Colors
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
@@ -27,85 +29,8 @@ warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
 die()     { echo -e "${RED}[ERROR]${NC} $*" >&2; exit 1; }
 
 # ──────────────────────────────────────────────
-# 1. Pre-flight checks
+# FUNCTION DEFINITIONS (must come before calls)
 # ──────────────────────────────────────────────
-[[ $EUID -eq 0 ]] || die "Run as root: sudo bash $0"
-
-info "Checking for NVIDIA GPU..."
-lspci | grep -i nvidia || die "No NVIDIA GPU detected. Aborting."
-
-KERNEL=$(uname -r)
-info "Kernel: ${KERNEL}"
-if [[ ! "${KERNEL}" =~ ^6\.1[5-9] ]] && [[ ! "${KERNEL}" =~ ^6\.[2-9] ]] && [[ ! "${KERNEL}" =~ ^[7-9]\. ]]; then
-    warn "This script was tested on kernel 6.17.x-pve."
-    warn "Your kernel ${KERNEL} may not need all patches or may need additional ones."
-    read -r -p "Continue anyway? [y/N] " resp
-    [[ "${resp,,}" == "y" ]] || exit 0
-fi
-
-# ──────────────────────────────────────────────
-# 2. Install dependencies
-# ──────────────────────────────────────────────
-info "Installing build dependencies..."
-apt-get update -qq
-apt-get install -y gcc make libc6-dev "proxmox-headers-${KERNEL}" 2>&1 | grep -E "^(Setting up|Installing|E:)" || true
-success "Dependencies installed."
-
-# ──────────────────────────────────────────────
-# 3. Remove conflicting Debian NVIDIA packages
-# ──────────────────────────────────────────────
-NVIDIA_PKGS=$(dpkg -l | awk '/^ii.*nvidia/{print $2}' | tr '\n' ' ')
-if [[ -n "${NVIDIA_PKGS}" ]]; then
-    info "Removing Debian NVIDIA packages: ${NVIDIA_PKGS}"
-    # shellcheck disable=SC2086
-    apt-get purge -y ${NVIDIA_PKGS} 2>&1 | tail -3
-    success "Debian NVIDIA packages removed."
-else
-    info "No Debian NVIDIA packages found."
-fi
-
-# ──────────────────────────────────────────────
-# 4. Download driver
-# ──────────────────────────────────────────────
-mkdir -p "${WORK_DIR}"
-RUNFILE="${WORK_DIR}/NVIDIA-Linux-x86_64-${DRIVER_VERSION}.run"
-
-if [[ -f "${RUNFILE}" ]]; then
-    info "Driver .run file already exists at ${RUNFILE}, skipping download."
-else
-    info "Downloading NVIDIA ${DRIVER_VERSION}..."
-    wget -q --show-progress "${DRIVER_URL}" -O "${RUNFILE}"
-    success "Download complete."
-fi
-chmod +x "${RUNFILE}"
-
-# ──────────────────────────────────────────────
-# 5. Extract driver source
-# ──────────────────────────────────────────────
-SRC_DIR="${WORK_DIR}/src"
-if [[ -d "${SRC_DIR}" ]]; then
-    info "Source already extracted at ${SRC_DIR}, skipping."
-else
-    info "Extracting driver source..."
-    bash "${RUNFILE}" --extract-only --target "${SRC_DIR}"
-    success "Extraction complete."
-fi
-
-# ──────────────────────────────────────────────
-# 6. Apply kernel 6.15+ compatibility patches
-# ──────────────────────────────────────────────
-info "Applying compatibility patches for kernel 6.15+..."
-
-PATCH_FILE="${SCRIPT_DIR}/patches/nvidia-570-kernel617.patch"
-if [[ -f "${PATCH_FILE}" ]]; then
-    info "Applying patch from ${PATCH_FILE}..."
-    patch -p4 -d "${SRC_DIR}" < "${PATCH_FILE}" && success "Patch applied via patch file."
-else
-    warn "Patch file not found, applying patches inline..."
-    _apply_inline_patches "${SRC_DIR}"
-fi
-
-success "All patches applied."
 
 _apply_inline_patches() {
     local SRC="$1"
@@ -113,28 +38,25 @@ _apply_inline_patches() {
 
     # ── Patch 1: Kbuild — propagate EXTRA_CFLAGS to ccflags-y (removed in 6.17) ──
     info "  [1/6] Kbuild: EXTRA_CFLAGS → ccflags-y"
+    # Insert ccflags-y += $(EXTRA_CFLAGS) just before the WARNINGS_AS_ERRORS block
     sed -i '/^WARNINGS_AS_ERRORS/i # Kernel 6.17+ removed automatic EXTRA_CFLAGS -> ccflags-y propagation\nccflags-y += $(EXTRA_CFLAGS)\n' \
         "${K}/Kbuild"
-    # Insert linux/version.h include via ccflags (needed for LINUX_VERSION_CODE guards)
-    sed -i '1s/^/# Patched for kernel 6.17+ compatibility\n/' "${K}/Kbuild"
 
-    # ── Patch 2: del_timer_sync → timer_delete_sync (renamed in 6.15) ──
+    # ── Patch 2: del_timer_sync → timer_delete_sync (renamed in kernel 6.15) ──
     info "  [2/6] del_timer_sync → timer_delete_sync"
-    # Only rename kernel API calls, not NVIDIA's own nv_drm_del_timer_sync function
+    # \b word boundary: will NOT match nv_drm_del_timer_sync (preceded by _)
     for f in \
         "${K}/nvidia/nv.c" \
         "${K}/nvidia/nv-nano-timer.c" \
-        "${K}/nvidia-modeset/nvidia-modeset-linux.c"; do
+        "${K}/nvidia-modeset/nvidia-modeset-linux.c" \
+        "${K}/nvidia-drm/nvidia-drm-os-interface.c"; do
         sed -i 's/\bdel_timer_sync\b/timer_delete_sync/g' "$f"
     done
-    # In os-interface, only rename the kernel call inside the function body
-    sed -i '/^bool nv_drm_del_timer_sync/!s/\bdel_timer_sync\b/timer_delete_sync/g' \
-        "${K}/nvidia-drm/nvidia-drm-os-interface.c"
 
     # ── Patch 3: DRM fb_create + drm_helper_mode_fill_fb_struct (changed in 6.15) ──
     info "  [3/6] DRM fb_create / drm_helper_mode_fill_fb_struct API"
     python3 - "${K}" << 'PYEOF'
-import re, sys
+import sys
 kdir = sys.argv[1]
 
 # nvidia-drm-fb.h — add version.h include + drm_format_info * param
@@ -162,65 +84,67 @@ with open(f"{kdir}/nvidia-drm/nvidia-drm-fb.c", "w") as f: f.write(txt)
 with open(f"{kdir}/nvidia-drm/nvidia-drm-drv.c") as f: txt = f.read()
 txt = txt.replace('#include "nvidia-drm-conftest.h" /* NV_DRM_AVAILABLE and NV_DRM_DRM_GEM_H_PRESENT */',
                   '#include "nvidia-drm-conftest.h" /* NV_DRM_AVAILABLE and NV_DRM_DRM_GEM_H_PRESENT */\n#include <linux/version.h>')
-old_sig = '''static struct drm_framebuffer *nv_drm_framebuffer_create(
-    struct drm_device *dev,
-    struct drm_file *file,
-    #if defined(NV_DRM_HELPER_MODE_FILL_FB_STRUCT_HAS_CONST_MODE_CMD_ARG)
-    const struct drm_mode_fb_cmd2 *cmd
-    #else
-    struct drm_mode_fb_cmd2 *cmd
-    #endif
-)
-{
-    struct drm_mode_fb_cmd2 local_cmd;
-    struct drm_framebuffer *fb;
-
-    local_cmd = *cmd;
-
-    fb = nv_drm_internal_framebuffer_create(
-            dev,
-            file,
-            &local_cmd);
-
-    #if !defined(NV_DRM_HELPER_MODE_FILL_FB_STRUCT_HAS_CONST_MODE_CMD_ARG)
-    *cmd = local_cmd;
-    #endif
-
-    return fb;
-}'''
-new_sig = '''static struct drm_framebuffer *nv_drm_framebuffer_create(
-    struct drm_device *dev,
-    struct drm_file *file,
-    #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
-    const struct drm_format_info *info,
-    const struct drm_mode_fb_cmd2 *cmd
-    #elif defined(NV_DRM_HELPER_MODE_FILL_FB_STRUCT_HAS_CONST_MODE_CMD_ARG)
-    const struct drm_mode_fb_cmd2 *cmd
-    #else
-    struct drm_mode_fb_cmd2 *cmd
-    #endif
-)
-{
-    struct drm_mode_fb_cmd2 local_cmd;
-    struct drm_framebuffer *fb;
-
-    local_cmd = *cmd;
-
-    fb = nv_drm_internal_framebuffer_create(
-            dev,
-            file,
-            #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
-            info,
-            #endif
-            &local_cmd);
-
-    #if !defined(NV_DRM_HELPER_MODE_FILL_FB_STRUCT_HAS_CONST_MODE_CMD_ARG) && \\
-        LINUX_VERSION_CODE < KERNEL_VERSION(6, 15, 0)
-    *cmd = local_cmd;
-    #endif
-
-    return fb;
-}'''
+old_sig = ('static struct drm_framebuffer *nv_drm_framebuffer_create(\n'
+           '    struct drm_device *dev,\n'
+           '    struct drm_file *file,\n'
+           '    #if defined(NV_DRM_HELPER_MODE_FILL_FB_STRUCT_HAS_CONST_MODE_CMD_ARG)\n'
+           '    const struct drm_mode_fb_cmd2 *cmd\n'
+           '    #else\n'
+           '    struct drm_mode_fb_cmd2 *cmd\n'
+           '    #endif\n'
+           ')\n'
+           '{\n'
+           '    struct drm_mode_fb_cmd2 local_cmd;\n'
+           '    struct drm_framebuffer *fb;\n'
+           '\n'
+           '    local_cmd = *cmd;\n'
+           '\n'
+           '    fb = nv_drm_internal_framebuffer_create(\n'
+           '            dev,\n'
+           '            file,\n'
+           '            &local_cmd);\n'
+           '\n'
+           '    #if !defined(NV_DRM_HELPER_MODE_FILL_FB_STRUCT_HAS_CONST_MODE_CMD_ARG)\n'
+           '    *cmd = local_cmd;\n'
+           '    #endif\n'
+           '\n'
+           '    return fb;\n'
+           '}')
+new_sig = ('static struct drm_framebuffer *nv_drm_framebuffer_create(\n'
+           '    struct drm_device *dev,\n'
+           '    struct drm_file *file,\n'
+           '    #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)\n'
+           '    const struct drm_format_info *info,\n'
+           '    const struct drm_mode_fb_cmd2 *cmd\n'
+           '    #elif defined(NV_DRM_HELPER_MODE_FILL_FB_STRUCT_HAS_CONST_MODE_CMD_ARG)\n'
+           '    const struct drm_mode_fb_cmd2 *cmd\n'
+           '    #else\n'
+           '    struct drm_mode_fb_cmd2 *cmd\n'
+           '    #endif\n'
+           ')\n'
+           '{\n'
+           '    struct drm_mode_fb_cmd2 local_cmd;\n'
+           '    struct drm_framebuffer *fb;\n'
+           '\n'
+           '    local_cmd = *cmd;\n'
+           '\n'
+           '    fb = nv_drm_internal_framebuffer_create(\n'
+           '            dev,\n'
+           '            file,\n'
+           '            #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)\n'
+           '            info,\n'
+           '            #endif\n'
+           '            &local_cmd);\n'
+           '\n'
+           '    #if !defined(NV_DRM_HELPER_MODE_FILL_FB_STRUCT_HAS_CONST_MODE_CMD_ARG) && \\\n'
+           '        LINUX_VERSION_CODE < KERNEL_VERSION(6, 15, 0)\n'
+           '    *cmd = local_cmd;\n'
+           '    #endif\n'
+           '\n'
+           '    return fb;\n'
+           '}')
+if old_sig not in txt:
+    raise RuntimeError("Could not find nv_drm_framebuffer_create in nvidia-drm-drv.c — source may have changed")
 txt = txt.replace(old_sig, new_sig)
 with open(f"{kdir}/nvidia-drm/nvidia-drm-drv.c", "w") as f: f.write(txt)
 PYEOF
@@ -229,15 +153,21 @@ PYEOF
     info "  [4/6] mode_valid: int → enum drm_mode_status + const"
     sed -i 's|^#include "nvidia-drm-conftest.h" /\* NV_DRM_ATOMIC_MODESET_AVAILABLE \*/|#include "nvidia-drm-conftest.h" /* NV_DRM_ATOMIC_MODESET_AVAILABLE */\n#include <linux/version.h>|' \
         "${K}/nvidia-drm/nvidia-drm-connector.c"
-    sed -i 's/^static int nv_drm_connector_mode_valid(struct drm_connector \*connector,\n.*struct drm_display_mode \*mode)//' \
-        "${K}/nvidia-drm/nvidia-drm-connector.c" || true
     python3 - "${K}/nvidia-drm/nvidia-drm-connector.c" << 'PYEOF'
 import sys
 with open(sys.argv[1]) as f: txt = f.read()
-txt = txt.replace(
-    'static int nv_drm_connector_mode_valid(struct drm_connector    *connector,\n                                       struct drm_display_mode *mode)',
-    '#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)\nstatic enum drm_mode_status nv_drm_connector_mode_valid(struct drm_connector    *connector,\n                                       const struct drm_display_mode *mode)\n#else\nstatic int nv_drm_connector_mode_valid(struct drm_connector    *connector,\n                                       struct drm_display_mode *mode)\n#endif')
-with open(sys.argv[1], "w") as f: f.write(txt)
+old = ('static int nv_drm_connector_mode_valid(struct drm_connector    *connector,\n'
+       '                                       struct drm_display_mode *mode)')
+new = ('#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)\n'
+       'static enum drm_mode_status nv_drm_connector_mode_valid(struct drm_connector    *connector,\n'
+       '                                       const struct drm_display_mode *mode)\n'
+       '#else\n'
+       'static int nv_drm_connector_mode_valid(struct drm_connector    *connector,\n'
+       '                                       struct drm_display_mode *mode)\n'
+       '#endif')
+if old not in txt:
+    raise RuntimeError("Could not find nv_drm_connector_mode_valid — source may have changed")
+with open(sys.argv[1], "w") as f: f.write(txt.replace(old, new))
 PYEOF
 
     # ── Patch 5: pfn_to_pfn_t removed; vmf_insert_mixed now takes unsigned long ──
@@ -261,18 +191,118 @@ PYEOF
 }
 
 # ──────────────────────────────────────────────
+# 1. Pre-flight checks
+# ──────────────────────────────────────────────
+[[ $EUID -eq 0 ]] || die "Run as root: sudo bash $0"
+
+info "Checking for NVIDIA GPU..."
+lspci | grep -i nvidia || die "No NVIDIA GPU detected. Aborting."
+
+KERNEL=$(uname -r)
+info "Kernel: ${KERNEL}"
+# Accept 6.15+ and 7.x+; warn for anything else (too old or unexpected)
+if [[ ! "${KERNEL}" =~ ^6\.1[5-9] ]] && \
+   [[ ! "${KERNEL}" =~ ^6\.[2-9][0-9]* ]] && \
+   [[ ! "${KERNEL}" =~ ^[7-9]\. ]]; then
+    warn "This script was tested on kernel 6.17.x-pve."
+    warn "Your kernel ${KERNEL} may not need all patches or may need additional ones."
+    read -r -p "Continue anyway? [y/N] " resp
+    [[ "${resp,,}" == "y" ]] || exit 0
+fi
+
+mkdir -p "${WORK_DIR}"
+
+# ──────────────────────────────────────────────
+# 2. Install dependencies
+# ──────────────────────────────────────────────
+info "Installing build dependencies..."
+apt-get update -qq
+apt-get install -y gcc make libc6-dev wget "proxmox-headers-${KERNEL}"
+success "Dependencies installed."
+
+# ──────────────────────────────────────────────
+# 3. Remove conflicting Debian NVIDIA packages
+# ──────────────────────────────────────────────
+NVIDIA_PKGS=$(dpkg -l | awk '/^ii.*nvidia/{print $2}' | tr '\n' ' ')
+if [[ -n "${NVIDIA_PKGS}" ]]; then
+    info "Removing Debian NVIDIA packages: ${NVIDIA_PKGS}"
+    # shellcheck disable=SC2086
+    apt-get purge -y ${NVIDIA_PKGS}
+    success "Debian NVIDIA packages removed."
+else
+    info "No Debian NVIDIA packages found."
+fi
+
+# ──────────────────────────────────────────────
+# 4. Download driver and verify integrity
+# ──────────────────────────────────────────────
+RUNFILE="${WORK_DIR}/NVIDIA-Linux-x86_64-${DRIVER_VERSION}.run"
+
+if [[ -f "${RUNFILE}" ]]; then
+    info "Verifying existing download..."
+    echo "${DRIVER_SHA256}  ${RUNFILE}" | sha256sum --check --quiet \
+        || { warn "Checksum mismatch on cached file, re-downloading..."; rm -f "${RUNFILE}"; }
+fi
+
+if [[ ! -f "${RUNFILE}" ]]; then
+    info "Downloading NVIDIA ${DRIVER_VERSION}..."
+    wget --https-only -q --show-progress "${DRIVER_URL}" -O "${RUNFILE}"
+    info "Verifying download integrity..."
+    echo "${DRIVER_SHA256}  ${RUNFILE}" | sha256sum --check --quiet \
+        || die "SHA256 checksum mismatch! Download may be corrupted. Aborting."
+    success "Download verified."
+fi
+
+chmod +x "${RUNFILE}"
+
+# ──────────────────────────────────────────────
+# 5. Extract driver source
+# ──────────────────────────────────────────────
+SRC_DIR="${WORK_DIR}/src"
+if [[ -d "${SRC_DIR}" ]]; then
+    info "Source already extracted at ${SRC_DIR}, skipping."
+else
+    info "Extracting driver source..."
+    bash "${RUNFILE}" --extract-only --target "${SRC_DIR}"
+    success "Extraction complete."
+fi
+
+# ──────────────────────────────────────────────
+# 6. Apply kernel 6.15+ compatibility patches
+# ──────────────────────────────────────────────
+info "Applying compatibility patches for kernel 6.15+..."
+
+PATCH_FILE="${SCRIPT_DIR}/patches/nvidia-570-kernel617.patch"
+if [[ -f "${PATCH_FILE}" ]]; then
+    info "Applying patch from ${PATCH_FILE}..."
+    # -p3 strips /tmp/nv-orig/ leaving kernel/... which matches inside SRC_DIR
+    patch -p3 -d "${SRC_DIR}" < "${PATCH_FILE}"
+    success "Patch applied via patch file."
+else
+    warn "Patch file not found, applying patches inline..."
+    _apply_inline_patches "${SRC_DIR}"
+    success "All patches applied."
+fi
+
+# ──────────────────────────────────────────────
 # 7. Build kernel modules
 # ──────────────────────────────────────────────
 info "Building kernel modules (this may take a few minutes)..."
-cd "${SRC_DIR}/kernel"
-make -j"$(nproc)" KERNEL_UNAME="${KERNEL}" modules 2>&1 | tail -5
+info "Full build log: ${LOG_FILE}"
+if ! make -j"$(nproc)" -C "${SRC_DIR}/kernel" KERNEL_UNAME="${KERNEL}" modules \
+        > "${LOG_FILE}" 2>&1; then
+    echo ""
+    warn "Build failed. Last 30 lines of log:"
+    tail -30 "${LOG_FILE}"
+    die "Build failed. Full log at ${LOG_FILE}"
+fi
 success "Kernel modules built."
 
 # ──────────────────────────────────────────────
 # 8. Install kernel modules
 # ──────────────────────────────────────────────
 info "Installing kernel modules..."
-make KERNEL_UNAME="${KERNEL}" modules_install 2>&1 | tail -5
+make -C "${SRC_DIR}/kernel" KERNEL_UNAME="${KERNEL}" modules_install >> "${LOG_FILE}" 2>&1
 depmod -a "${KERNEL}"
 success "Kernel modules installed."
 
@@ -284,7 +314,7 @@ bash "${RUNFILE}" \
     --no-questions --ui=none --no-x-check \
     --no-kernel-modules \
     --no-check-for-alternate-installs \
-    2>&1 | tail -5
+    >> "${LOG_FILE}" 2>&1
 success "Userspace installed."
 
 # ──────────────────────────────────────────────

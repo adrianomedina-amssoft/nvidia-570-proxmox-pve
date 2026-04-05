@@ -22,7 +22,6 @@ diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '-
  #else
      vma->vm_flags &= ~flags;
  #endif
-Only in /tmp/nv-src/kernel: conftest
 diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/Kbuild /tmp/nv-src/kernel/Kbuild
 --- /tmp/nv-orig/kernel/Kbuild	2025-03-14 10:58:05.000000000 -0300
 +++ /tmp/nv-src/kernel/Kbuild	2026-04-05 13:42:31.639637776 -0300
@@ -36,7 +35,6 @@ diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '-
  #
  # The conftest.sh script tests various aspects of the target kernel.
  # The per-module Kbuild files included above should:
-Only in /tmp/nv-src/kernel: nv_compiler.h
 diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/nvidia/nv.c /tmp/nv-src/kernel/nvidia/nv.c
 --- /tmp/nv-orig/kernel/nvidia/nv.c	2025-03-14 10:58:05.000000000 -0300
 +++ /tmp/nv-src/kernel/nvidia/nv.c	2026-04-05 13:43:36.507991394 -0300
@@ -209,8 +207,6 @@ diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '-
          return true;
      } else {
          return false;
-Only in /tmp/nv-src/kernel: nvidia-drm.mod.c
-Only in /tmp/nv-src/kernel: nvidia.mod.c
 diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/nvidia-modeset/nvidia-modeset-linux.c /tmp/nv-src/kernel/nvidia-modeset/nvidia-modeset-linux.c
 --- /tmp/nv-orig/kernel/nvidia-modeset/nvidia-modeset-linux.c	2025-03-14 09:43:00.000000000 -0300
 +++ /tmp/nv-src/kernel/nvidia-modeset/nvidia-modeset-linux.c	2026-04-05 13:44:24.393947192 -0300
@@ -232,6 +228,3 @@ diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '-
                  /*  We've deactivated timer so we need to clean after it */
                  list_del(&timer->timers_list);
  
-Only in /tmp/nv-src/kernel: nvidia-modeset.mod.c
-Only in /tmp/nv-src/kernel: nvidia-peermem.mod.c
-Only in /tmp/nv-src/kernel: nvidia-uvm.mod.c

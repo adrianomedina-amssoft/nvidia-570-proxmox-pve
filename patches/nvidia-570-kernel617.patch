@@ -1,0 +1,237 @@
+diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/common/inc/nv-mm.h /tmp/nv-src/kernel/common/inc/nv-mm.h
+--- /tmp/nv-orig/kernel/common/inc/nv-mm.h	2025-03-14 10:57:45.000000000 -0300
++++ /tmp/nv-src/kernel/common/inc/nv-mm.h	2026-04-05 13:51:31.619603188 -0300
+@@ -300,7 +300,9 @@
+ static inline void nv_vm_flags_set(struct vm_area_struct *vma, vm_flags_t flags)
+ {
+ #if defined(NV_VM_AREA_STRUCT_HAS_CONST_VM_FLAGS)
+-    vm_flags_set(vma, flags);
++    /* Use ACCESS_PRIVATE to avoid calling vma_start_write (GPL-only __vma_start_write).
++     * Safe: NVIDIA mmap ops are called with mm write lock already held. */
++    ACCESS_PRIVATE(vma, __vm_flags) |= flags;
+ #else
+     vma->vm_flags |= flags;
+ #endif
+@@ -309,7 +311,8 @@
+ static inline void nv_vm_flags_clear(struct vm_area_struct *vma, vm_flags_t flags)
+ {
+ #if defined(NV_VM_AREA_STRUCT_HAS_CONST_VM_FLAGS)
+-    vm_flags_clear(vma, flags);
++    /* Use ACCESS_PRIVATE to avoid calling vma_start_write (GPL-only __vma_start_write). */
++    ACCESS_PRIVATE(vma, __vm_flags) &= ~flags;
+ #else
+     vma->vm_flags &= ~flags;
+ #endif
+Only in /tmp/nv-src/kernel: conftest
+diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/Kbuild /tmp/nv-src/kernel/Kbuild
+--- /tmp/nv-orig/kernel/Kbuild	2025-03-14 10:58:05.000000000 -0300
++++ /tmp/nv-src/kernel/Kbuild	2026-04-05 13:42:31.639637776 -0300
+@@ -159,6 +159,9 @@
+  ccflags-y += -Wno-error
+ endif
+ 
++# Kernel 6.17+ removed automatic EXTRA_CFLAGS -> ccflags-y propagation
++ccflags-y += $(EXTRA_CFLAGS)
++
+ #
+ # The conftest.sh script tests various aspects of the target kernel.
+ # The per-module Kbuild files included above should:
+Only in /tmp/nv-src/kernel: nv_compiler.h
+diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/nvidia/nv.c /tmp/nv-src/kernel/nvidia/nv.c
+--- /tmp/nv-orig/kernel/nvidia/nv.c	2025-03-14 10:58:05.000000000 -0300
++++ /tmp/nv-src/kernel/nvidia/nv.c	2026-04-05 13:43:36.507991394 -0300
+@@ -4096,7 +4096,7 @@
+ 
+     nv_printf(NV_DBG_INFO, "NVRM: stopping rc timer\n");
+     nv->rc_timer_enabled = 0;
+-    del_timer_sync(&nvl->rc_timer.kernel_timer);
++    timer_delete_sync(&nvl->rc_timer.kernel_timer);
+     nv_printf(NV_DBG_INFO, "NVRM: rc timer stopped\n");
+ 
+     return 0;
+@@ -4140,7 +4140,7 @@
+     NV_SPIN_UNLOCK_IRQRESTORE(&nvl->snapshot_timer_lock, flags);
+ 
+     if (timer_active)
+-        del_timer_sync(&nvl->snapshot_timer.kernel_timer);
++        timer_delete_sync(&nvl->snapshot_timer.kernel_timer);
+ }
+ 
+ void NV_API_CALL nv_flush_snapshot_timer(void)
+diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/nvidia/nv-nano-timer.c /tmp/nv-src/kernel/nvidia/nv-nano-timer.c
+--- /tmp/nv-orig/kernel/nvidia/nv-nano-timer.c	2025-03-14 10:58:06.000000000 -0300
++++ /tmp/nv-src/kernel/nvidia/nv-nano-timer.c	2026-04-05 13:43:36.508611247 -0300
+@@ -203,7 +203,7 @@
+ #if NV_NANO_TIMER_USE_HRTIMER
+     hrtimer_cancel(&nv_nstimer->hr_timer);
+ #else
+-    del_timer_sync(&nv_nstimer->jiffy_timer);
++    timer_delete_sync(&nv_nstimer->jiffy_timer);
+ #endif
+ 
+ }
+diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/nvidia-drm/nvidia-drm-connector.c /tmp/nv-src/kernel/nvidia-drm/nvidia-drm-connector.c
+--- /tmp/nv-orig/kernel/nvidia-drm/nvidia-drm-connector.c	2025-03-14 09:46:28.000000000 -0300
++++ /tmp/nv-src/kernel/nvidia-drm/nvidia-drm-connector.c	2026-04-05 13:47:12.828103521 -0300
+@@ -21,6 +21,7 @@
+  */
+ 
+ #include "nvidia-drm-conftest.h" /* NV_DRM_ATOMIC_MODESET_AVAILABLE */
++#include <linux/version.h>
+ 
+ #if defined(NV_DRM_ATOMIC_MODESET_AVAILABLE)
+ 
+@@ -313,8 +314,13 @@
+     return count;
+ }
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
++static enum drm_mode_status nv_drm_connector_mode_valid(struct drm_connector    *connector,
++                                       const struct drm_display_mode *mode)
++#else
+ static int nv_drm_connector_mode_valid(struct drm_connector    *connector,
+                                        struct drm_display_mode *mode)
++#endif
+ {
+     struct drm_device *dev = connector->dev;
+     struct nv_drm_device *nv_dev = to_nv_device(dev);
+diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/nvidia-drm/nvidia-drm-drv.c /tmp/nv-src/kernel/nvidia-drm/nvidia-drm-drv.c
+--- /tmp/nv-orig/kernel/nvidia-drm/nvidia-drm-drv.c	2025-03-14 09:46:27.000000000 -0300
++++ /tmp/nv-src/kernel/nvidia-drm/nvidia-drm-drv.c	2026-04-05 13:46:46.142620036 -0300
+@@ -21,6 +21,7 @@
+  */
+ 
+ #include "nvidia-drm-conftest.h" /* NV_DRM_AVAILABLE and NV_DRM_DRM_GEM_H_PRESENT */
++#include <linux/version.h>
+ 
+ #include "nvidia-drm-priv.h"
+ #include "nvidia-drm-drv.h"
+@@ -209,7 +210,10 @@
+ static struct drm_framebuffer *nv_drm_framebuffer_create(
+     struct drm_device *dev,
+     struct drm_file *file,
+-    #if defined(NV_DRM_HELPER_MODE_FILL_FB_STRUCT_HAS_CONST_MODE_CMD_ARG)
++    #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
++    const struct drm_format_info *info,
++    const struct drm_mode_fb_cmd2 *cmd
++    #elif defined(NV_DRM_HELPER_MODE_FILL_FB_STRUCT_HAS_CONST_MODE_CMD_ARG)
+     const struct drm_mode_fb_cmd2 *cmd
+     #else
+     struct drm_mode_fb_cmd2 *cmd
+@@ -224,9 +228,13 @@
+     fb = nv_drm_internal_framebuffer_create(
+             dev,
+             file,
++            #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
++            info,
++            #endif
+             &local_cmd);
+ 
+-    #if !defined(NV_DRM_HELPER_MODE_FILL_FB_STRUCT_HAS_CONST_MODE_CMD_ARG)
++    #if !defined(NV_DRM_HELPER_MODE_FILL_FB_STRUCT_HAS_CONST_MODE_CMD_ARG) && \
++        LINUX_VERSION_CODE < KERNEL_VERSION(6, 15, 0)
+     *cmd = local_cmd;
+     #endif
+ 
+diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/nvidia-drm/nvidia-drm-fb.c /tmp/nv-src/kernel/nvidia-drm/nvidia-drm-fb.c
+--- /tmp/nv-orig/kernel/nvidia-drm/nvidia-drm-fb.c	2025-03-14 09:46:28.000000000 -0300
++++ /tmp/nv-src/kernel/nvidia-drm/nvidia-drm-fb.c	2026-04-05 13:46:37.289458488 -0300
+@@ -21,6 +21,7 @@
+  */
+ 
+ #include "nvidia-drm-conftest.h" /* NV_DRM_ATOMIC_MODESET_AVAILABLE */
++#include <linux/version.h>
+ 
+ #if defined(NV_DRM_ATOMIC_MODESET_AVAILABLE)
+ 
+@@ -220,6 +221,9 @@
+ struct drm_framebuffer *nv_drm_internal_framebuffer_create(
+     struct drm_device *dev,
+     struct drm_file *file,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
++    const struct drm_format_info *info,
++#endif
+     struct drm_mode_fb_cmd2 *cmd)
+ {
+     struct nv_drm_device *nv_dev = to_nv_device(dev);
+@@ -273,6 +277,9 @@
+         dev,
+         #endif
+         &nv_fb->base,
++        #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
++        info,
++        #endif
+         cmd);
+ 
+     /*
+diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/nvidia-drm/nvidia-drm-fb.h /tmp/nv-src/kernel/nvidia-drm/nvidia-drm-fb.h
+--- /tmp/nv-orig/kernel/nvidia-drm/nvidia-drm-fb.h	2025-03-14 09:46:27.000000000 -0300
++++ /tmp/nv-src/kernel/nvidia-drm/nvidia-drm-fb.h	2026-04-05 13:46:42.969562204 -0300
+@@ -24,6 +24,7 @@
+ #define __NVIDIA_DRM_FB_H__
+ 
+ #include "nvidia-drm-conftest.h"
++#include <linux/version.h>
+ 
+ #if defined(NV_DRM_ATOMIC_MODESET_AVAILABLE)
+ 
+@@ -84,6 +85,9 @@
+ struct drm_framebuffer *nv_drm_internal_framebuffer_create(
+     struct drm_device *dev,
+     struct drm_file *file,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
++    const struct drm_format_info *info,
++#endif
+     struct drm_mode_fb_cmd2 *cmd);
+ 
+ #endif /* NV_DRM_ATOMIC_MODESET_AVAILABLE */
+diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/nvidia-drm/nvidia-drm-gem-user-memory.c /tmp/nv-src/kernel/nvidia-drm/nvidia-drm-gem-user-memory.c
+--- /tmp/nv-orig/kernel/nvidia-drm/nvidia-drm-gem-user-memory.c	2025-03-14 09:46:28.000000000 -0300
++++ /tmp/nv-src/kernel/nvidia-drm/nvidia-drm-gem-user-memory.c	2026-04-05 13:47:44.056663269 -0300
+@@ -157,7 +157,7 @@
+ #if !defined(NV_LINUX)
+     return vmf_insert_pfn(vma, address, pfn);
+ #elif defined(NV_VMF_INSERT_MIXED_PRESENT)
+-    return vmf_insert_mixed(vma, address, pfn_to_pfn_t(pfn));
++    return vmf_insert_mixed(vma, address, pfn);
+ #else
+     return __nv_vm_insert_mixed_helper(vma, address, pfn);
+ #endif
+diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/nvidia-drm/nvidia-drm-os-interface.c /tmp/nv-src/kernel/nvidia-drm/nvidia-drm-os-interface.c
+--- /tmp/nv-orig/kernel/nvidia-drm/nvidia-drm-os-interface.c	2025-03-14 09:46:27.000000000 -0300
++++ /tmp/nv-src/kernel/nvidia-drm/nvidia-drm-os-interface.c	2026-04-05 13:49:03.951070420 -0300
+@@ -238,7 +238,7 @@
+ 
+ bool nv_drm_del_timer_sync(nv_drm_timer *timer)
+ {
+-    if (del_timer_sync(&timer->kernel_timer)) {
++    if (timer_delete_sync(&timer->kernel_timer)) {
+         return true;
+     } else {
+         return false;
+Only in /tmp/nv-src/kernel: nvidia-drm.mod.c
+Only in /tmp/nv-src/kernel: nvidia.mod.c
+diff -ru '--exclude=*.o' '--exclude=*.ko' '--exclude=*.mod' '--exclude=*.cmd' '--exclude=*.d' '--exclude=Module.symvers' '--exclude=modules.order' '--exclude=*.tmp' /tmp/nv-orig/kernel/nvidia-modeset/nvidia-modeset-linux.c /tmp/nv-src/kernel/nvidia-modeset/nvidia-modeset-linux.c
+--- /tmp/nv-orig/kernel/nvidia-modeset/nvidia-modeset-linux.c	2025-03-14 09:43:00.000000000 -0300
++++ /tmp/nv-src/kernel/nvidia-modeset/nvidia-modeset-linux.c	2026-04-05 13:44:24.393947192 -0300
+@@ -738,7 +738,7 @@
+      * pending timers and than waiting for workqueue callbacks.
+      */
+     if (timer->kernel_timer_created) {
+-        del_timer_sync(&timer->kernel_timer);
++        timer_delete_sync(&timer->kernel_timer);
+     }
+ 
+     /*
+@@ -1922,7 +1922,7 @@
+              * completion, and we wait for queue completion with
+              * nv_kthread_q_stop below.
+              */
+-            if (del_timer_sync(&timer->kernel_timer) == 1) {
++            if (timer_delete_sync(&timer->kernel_timer) == 1) {
+                 /*  We've deactivated timer so we need to clean after it */
+                 list_del(&timer->timers_list);
+ 
+Only in /tmp/nv-src/kernel: nvidia-modeset.mod.c
+Only in /tmp/nv-src/kernel: nvidia-peermem.mod.c
+Only in /tmp/nv-src/kernel: nvidia-uvm.mod.c
